@@ -58,7 +58,8 @@ button.primary:hover{background:#004a94;color:#fff}
 /* Funktionszeilen */
 .fnrow{display:flex;align-items:center;gap:6px;margin-bottom:4px}
 .fnrow input[type=color]{width:26px;height:26px;padding:0;border:1px solid var(--border);border-radius:4px;background:none;cursor:pointer;flex:none}
-.fnrow .fname{flex:none;min-width:58px;text-align:right}
+.fnrow input[type=text].fnname{flex:none;width:44px;padding:5px 4px;text-align:right}
+.fnrow .fnarg{flex:none;white-space:nowrap;color:var(--text)}
 .fnrow input[type=text]{flex:1}
 .fnrow .del,.fnrow .optbtn{flex:none;width:26px;height:26px;padding:0;border:none;background:none;color:var(--muted);cursor:pointer;border-radius:4px;line-height:1}
 .fnrow .del{font-size:16px}
@@ -71,7 +72,7 @@ button.primary:hover{background:#004a94;color:#fff}
 .fnopts input[type=text]{padding:3px 5px;font-size:12px}
 .fnopts .join{grid-column:1/-1;display:flex;gap:6px;align-items:center;font-size:12px;color:var(--text);margin:3px 0 0}
 .fnopts .join input{width:auto;margin:0}
-.fnerr{color:#b3001b;font-size:12px;margin:-2px 0 6px 96px}
+.fnerr{color:#b3001b;font-size:12px;margin:-2px 0 6px 32px}
 
 /* Vorschau */
 #stage{flex:1;position:relative;min-width:0;background:var(--bg)}
@@ -254,9 +255,9 @@ let dirty = false, rafId = 0;
 /* ---------- Funktions-Eingabe ---------- */
 
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/* "y = ...", "f(x) = ..." bzw. mit eigenen Variablen "v = ...", "f(t) = ..." erlauben */
+/* "y = ...", "f(x) = ..." bzw. mit eigenen Namen "v = ...", "v(t) = ...", "s₁(t) = ..." erlauben */
 function prefixRe(){
-  return new RegExp('^\\s*(?:y|' + escRe(yVar()) + '|f\\s*\\(\\s*(?:x|' + escRe(xVar()) + ')\\s*\\))\\s*=\\s*', 'iu');
+  return new RegExp('^\\s*(?:y|' + escRe(yVar()) + '|\\p{L}[\\p{L}\\d_\\u2080-\\u2089\']*\\s*\\(\\s*(?:x|' + escRe(xVar()) + ')\\s*\\))\\s*=\\s*', 'iu');
 }
 
 /* gültiger Variablenname für die Terme (keine Konstanten wie e, i, pi und keine Funktionen) */
@@ -300,7 +301,17 @@ function evalY(code, x){
 }
 
 function subIdx(n){ return [...String(n)].map(d => SUBS[d]).join(''); }   // 1 -> ₁, 12 -> ₁₂
-function fname(i){ return 'f' + subIdx(i+1) + '(' + xVar() + ') ='; }
+/* Funktionsname: eigener Name (Ziffern am Ende als Index: v1 -> v₁) oder automatisch
+   f₁, f₂, … bzw. nach der y-Variable: v (bei einer Funktion) oder v₁, v₂, … */
+function autoName(i){
+  const base = yVar() === 'y' ? 'f' : yVar();
+  return base === 'f' || functions.length > 1 ? base + subIdx(i + 1) : base;
+}
+function fnName(f, i){
+  const own = (f.customName || '').trim();
+  return own ? own.replace(/(\d+)$/, d => subIdx(d)) : autoName(i);
+}
+const fnHead = (f, i) => fnName(f, i) + '(' + xVar() + ')';
 
 function prettyExpr(s){
   s = String(s).trim().replace(prefixRe(), '');
@@ -315,7 +326,10 @@ function addRow(expr, color, focus, opts){
   const li = document.createElement('div');
   const row = document.createElement('div'); row.className = 'fnrow';
   const sw = document.createElement('input'); sw.type = 'color';
-  const name = document.createElement('span'); name.className = 'fname';
+  const name = document.createElement('input'); name.type = 'text'; name.className = 'fnname';
+  name.autocomplete = 'off'; name.spellcheck = false; name.maxLength = 8;
+  name.title = 'Name der Funktion, z. B. v, s oder g (leer = automatisch). Ziffern am Ende werden als Index geschrieben: v1 → v₁';
+  const arg = document.createElement('span'); arg.className = 'fnarg';
   const inp = document.createElement('input'); inp.type = 'text';
   inp.placeholder = 'z. B. x^2 - 3'; inp.autocomplete = 'off'; inp.spellcheck = false;
   const opt = document.createElement('button'); opt.type = 'button'; opt.className = 'optbtn';
@@ -342,13 +356,16 @@ function addRow(expr, color, focus, opts){
   const joinTxt = document.createElement('span');
   joinLbl.append(joinChk, joinTxt); box.append(joinLbl);
   const err = document.createElement('div'); err.className = 'fnerr';
-  row.append(sw, name, inp, opt, del);
+  row.append(sw, name, arg, inp, opt, del);
   li.append(row, box, err);
   fnList.append(li);
-  const f = {li, swatch:sw, name, input:inp, err, optBtn:opt, box, joinTxt,
+  const f = {li, swatch:sw, name, arg, customName: typeof o.name === 'string' ? o.name : '', input:inp, err, optBtn:opt, box, joinTxt,
              color: color || PALETTE[functions.length % PALETTE.length], code:null, error:null,
              dx:o.dx, dy:o.dy, min:o.min, max:o.max, open:o.open, join:!!o.join};
   joinChk.checked = f.join;
+  name.value = f.customName;
+  name.addEventListener('input', () => { f.customName = name.value.trim(); renumber(); requestRender(); saveSoon(); });
+  name.addEventListener('keydown', e => { if(e.key === 'Enter') name.blur(); });
   const updateOptBadge = () => opt.classList.toggle('active', !!(f.dx || f.dy || f.min !== null || f.max !== null || f.join));
   joinChk.addEventListener('change', () => { f.join = joinChk.checked; updateOptBadge(); requestRender(); saveSoon(); });
   functions.push(f);
@@ -403,10 +420,11 @@ function updateFn(f){
 
 function renumber(){
   functions.forEach((f, i) => {
-    f.name.textContent = fname(i);
+    f.name.placeholder = autoName(i);
+    f.arg.textContent = '(' + xVar() + ') =';
     f.input.placeholder = 'z. B. ' + xVar() + '^2 - 3';
     f.joinTxt.textContent = i < functions.length - 1
-      ? 'Ende mit Anfang von f' + subIdx(i + 2) + ' verbinden'
+      ? 'Ende mit Anfang von ' + fnName(functions[i + 1], i + 1) + ' verbinden'
       : 'Ende mit Anfang der nächsten Funktion verbinden';
   });
 }
@@ -576,10 +594,10 @@ function draw(g, W, H, scale, transparent){
       boxes.push(bb);
     });
     if(axVis && ayVis){
-      const wO = g.measureText('O').width;
+      const wO = g.measureText('0').width;
       const bO = [ox - 5 * u - wO, oy + 5 * u, ox - 5 * u, oy + 5 * u + tickFont];
       const hit = boxes.some(b => b[0] < bO[2] && b[2] > bO[0] && b[1] < bO[3] && b[3] > bO[1]);
-      if(!hit){ g.textAlign = 'right'; g.textBaseline = 'top'; g.fillText('O', ox - 5 * u, oy + 5 * u); }
+      if(!hit){ g.textAlign = 'right'; g.textBaseline = 'top'; g.fillText('0', ox - 5 * u, oy + 5 * u); }
     }
     if(axVis) axisLabel(labelCfg.xLabel, X1 - 5 * u, oy - 5 * u, 'right', 'bottom');
     if(ayVis){
@@ -591,7 +609,7 @@ function draw(g, W, H, scale, transparent){
   } else {
     g.textAlign = 'center'; g.textBaseline = 'top';
     txs.forEach((t, i) => {
-      if(t === 0 || skipX(t)) return;
+      if(skipX(t)) return;              // am Rand fixiert: 0 wird mit beschriftet
       g.fillText(fmtX(t), px(t), Y1 + 7 * u);
     });
     g.textAlign = 'right'; g.textBaseline = 'middle';
@@ -665,7 +683,7 @@ function draw(g, W, H, scale, transparent){
   const items = [];
   functions.forEach((f, i) => {
     if(f.code && f.input.value.trim() && !f.error)
-      items.push({color: f.color, label: fname(i).replace(' =', '') + ' = ' + prettyExpr(f.input.value)});
+      items.push({color: f.color, label: fnHead(f, i) + ' = ' + prettyExpr(f.input.value)});
   });
   if(legendOn && items.length){
     g.font = tickFont.toFixed(1) + 'px ' + UI_FONT;
@@ -1058,7 +1076,7 @@ function save(){
   try{
     localStorage.setItem(LS_KEY, JSON.stringify({
       functions: functions.map(f => ({
-        expr: f.input.value, color: f.color,
+        expr: f.input.value, name: f.customName, color: f.color,
         dx: f.dx, dy: f.dy, min: f.min, max: f.max, open: f.open, join: f.join
       })),
       view, autoFit, legendOn, axisMode, scaleCfg, exportCfg, autoJoin, labelCfg,
@@ -1079,7 +1097,7 @@ function load(){
       yLabel: validYLabel(yl) ? yl.trim() : 'y',
       fontPt: validFontPt(lc.fontPt) ? lc.fontPt : LABEL_DEFAULT.fontPt};
     d.functions.forEach(fn => {
-      const o = {open: !!fn.open, join: !!fn.join};
+      const o = {open: !!fn.open, join: !!fn.join, name: typeof fn.name === 'string' ? fn.name.slice(0, 8) : ''};
       if(typeof fn.dx === 'number' && isFinite(fn.dx)) o.dx = fn.dx;
       if(typeof fn.dy === 'number' && isFinite(fn.dy)) o.dy = fn.dy;
       if(typeof fn.min === 'number' && isFinite(fn.min)) o.min = fn.min;
@@ -1210,6 +1228,7 @@ $('yvar').addEventListener('input', e => {
   labelCfg.yLabel = e.target.value.trim();
   applyLabelFields();
   for(const f of functions) updateFn(f);           // "v = ..." als Präfix erkennen
+  renumber();                                      // automatische Namen folgen der y-Variable
   requestRender(); saveSoon();
 });
 $('yvar').addEventListener('keydown', e => { if(e.key === 'Enter') e.target.blur(); });
