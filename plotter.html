@@ -86,6 +86,13 @@ button.danger:hover{border-color:#c00;color:#c00}
       <label class="chk"><input type="checkbox" id="legendchk" checked> Legende</label>
       <label class="chk" title="Verbindet das Ende („bis“) jeder Funktion mit dem Anfang („von“) der nächsten Funktion in der Liste durch eine Linie."><input type="checkbox" id="autojoin"> Teilstücke automatisch verbinden</label>
     </div>
+    <h2>Beschriftung</h2>
+    <div class="exportgrid" style="margin-bottom:4px">
+      <label for="xvar">x-Variable</label><input id="xvar" type="text" autocomplete="off" spellcheck="false" title="Name der waagerechten Achse, z. B. t. Wird auch in den Funktionstermen verwendet.">
+      <label for="yvar">y-Variable</label><input id="yvar" type="text" autocomplete="off" spellcheck="false" title="Name der senkrechten Achse, z. B. v oder s">
+      <label for="fontpt">Schriftgröße (pt)</label><input id="fontpt" type="text" inputmode="decimal" autocomplete="off" title="Schriftgröße von Achsenzahlen und Legende im fertigen Bild (6 bis 30 pt)">
+    </div>
+    <div class="hint" style="margin:0 0 4px">Die x-Variable gilt auch in den Termen, z. B. 2t + 1 für t. Beim Umbenennen werden die Terme automatisch angepasst.</div>
     <h2>Sichtbarer Bereich</h2>
     <div class="exportgrid" style="margin-bottom:10px">
       <label for="axmode">Achsen</label>
@@ -95,14 +102,14 @@ button.danger:hover{border-color:#c00;color:#c00}
       </select>
     </div>
     <div class="range">
-      <label for="xmin">x von</label><input id="xmin" type="text" inputmode="decimal" autocomplete="off">
+      <label for="xmin" id="xminlbl">x von</label><input id="xmin" type="text" inputmode="decimal" autocomplete="off">
       <label for="xmax">bis</label><input id="xmax" type="text" inputmode="decimal" autocomplete="off">
-      <label for="ymin">y von</label><input id="ymin" type="text" inputmode="decimal" autocomplete="off">
+      <label for="ymin" id="yminlbl">y von</label><input id="ymin" type="text" inputmode="decimal" autocomplete="off">
       <label for="ymax">bis</label><input id="ymax" type="text" inputmode="decimal" autocomplete="off">
     </div>
     <button id="scalebtn" type="button" style="margin-bottom:8px">▸ Skala (Gitterabstand)</button>
     <div id="scaleopts" class="exportgrid" style="display:none; margin-bottom:10px">
-      <label for="stepx">x-Abstand</label>
+      <label for="stepx" id="stepxlbl">x-Abstand</label>
       <select id="stepx">
         <option value="auto">automatisch</option>
         <option value="0.1">0,1</option>
@@ -121,7 +128,7 @@ button.danger:hover{border-color:#c00;color:#c00}
           <option value="2pi">2π</option>
         </optgroup>
       </select>
-      <label for="stepy">y-Abstand</label>
+      <label for="stepy" id="stepylbl">y-Abstand</label>
       <select id="stepy">
         <option value="auto">automatisch</option>
         <option value="0.1">0,1</option>
@@ -193,6 +200,8 @@ let zoom = 1;                   // Vorschau-Maßstab: Box = Exportgröße × zoo
 const EXPORT_DEFAULT = {format:'png', transparent:false, unit:'cm', wcm:8, hcm:6, dpi:300, width:1200, height:900};
 let exportCfg = {...EXPORT_DEFAULT};
 let autoJoin = false;           // alle Teilstücke automatisch verbinden
+const LABEL_DEFAULT = {xVar:'x', yVar:'y', fontPt:11};
+let labelCfg = {...LABEL_DEFAULT};   // Achsenvariablen und Schriftgröße (pt im fertigen Bild)
 const UI_FONT = 'Arial,Helvetica,sans-serif';   // auch in Word/SVG verfügbar
 const MAX_PX = 10000;
 let functions = [];           // {li, swatch, name, input, err, color, code, error}
@@ -200,9 +209,26 @@ let dirty = false, rafId = 0;
 
 /* ---------- Funktions-Eingabe ---------- */
 
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/* "y = ...", "f(x) = ..." bzw. mit eigenen Variablen "v = ...", "f(t) = ..." erlauben */
+function prefixRe(){
+  return new RegExp('^\\s*(?:y|' + escRe(labelCfg.yVar) + '|f\\s*\\(\\s*(?:x|' + escRe(labelCfg.xVar) + ')\\s*\\))\\s*=\\s*', 'iu');
+}
+
+/* gültiger Variablenname für die Terme (keine Konstanten wie e, i, pi und keine Funktionen) */
+function validXVar(name){
+  if(!/^\p{L}[\p{L}\d_]*$/u.test(name) || name in math) return false;
+  try{ return math.parse(name).type === 'SymbolNode'; }catch(e){ return false; }
+}
+
+/* Variable in einem Term umbenennen: "2x + exp(x)" -> "2t + exp(t)" */
+function renameVar(src, from, to){
+  return String(src).replace(new RegExp('(?<![\\p{L}_])' + escRe(from) + '(?![\\p{L}\\d_])', 'gu'), to);
+}
+
 function preprocess(src){
   let s = String(src);
-  s = s.replace(/^\s*(?:y|f\s*\(\s*x\s*\))\s*=\s*/i, '');      // "y = ..." / "f(x) = ..." erlauben
+  s = s.replace(prefixRe(), '');
   s = s.replace(/\*\*/g, '^');                                  // Python-Potenzschreibweise
   s = s.replace(/\blog\s*\(/gi, '\u0001(')                      // log = Logarithmus zur Basis 10
        .replace(/\bln\s*\(/gi, 'log(')                          // ln  = natürlicher Logarithmus
@@ -223,17 +249,17 @@ function compileExpr(expr){
 function evalY(code, x){
   if(!code) return NaN;
   let r;
-  try{ r = code.evaluate({x}); }catch(e){ return NaN; }
+  try{ r = code.evaluate({[labelCfg.xVar]: x}); }catch(e){ return NaN; }
   if(typeof r === 'number') return r;
   if(r && typeof r.re === 'number' && typeof r.im === 'number' && r.im === 0) return r.re;
   return NaN;
 }
 
 function subIdx(n){ return [...String(n)].map(d => SUBS[d]).join(''); }   // 1 -> ₁, 12 -> ₁₂
-function fname(i){ return 'f' + subIdx(i+1) + '(x) ='; }
+function fname(i){ return 'f' + subIdx(i+1) + '(' + labelCfg.xVar + ') ='; }
 
 function prettyExpr(s){
-  s = String(s).trim().replace(/^\s*(?:y|f\s*\(\s*x\s*\))\s*=\s*/i, '');
+  s = String(s).trim().replace(prefixRe(), '');
   s = s.replace(/\*\*/g, '^');
   s = s.replace(/sqrt/g, '√').replace(/\*\s*/g, '·').replace(/\s*·\s*/g, '·');
   s = s.replace(/\^([-+]?[0-9]+)/g, m => [...m.slice(1)].map(c => SUP[c] || c).join(''));
@@ -330,6 +356,7 @@ function updateFn(f){
 function renumber(){
   functions.forEach((f, i) => {
     f.name.textContent = fname(i);
+    f.input.placeholder = 'z. B. ' + labelCfg.xVar + '^2 - 3';
     f.joinTxt.textContent = i < functions.length - 1
       ? 'Ende mit Anfang von f' + subIdx(i + 2) + ' verbinden'
       : 'Ende mit Anfang der nächsten Funktion verbinden';
@@ -404,7 +431,8 @@ function draw(g, W, H, scale, transparent){
   const spanX = view.xmax - view.xmin, spanY = view.ymax - view.ymin;
   if(!(spanX > 0) || !(spanY > 0)) return;
   const originMode = axisMode !== 'fixed';
-  const tickFont = 15 * scale;                 // Achsenzahlen
+  const tickFont = labelCfg.fontPt * 96 / 72 * scale;   // Achsenzahlen; pt bezogen auf die Bildgröße
+  const u = tickFont / 15;                    // Abstände der Beschriftung wachsen mit der Schrift
   const mFix = originMode ? 0 : Math.ceil(tickFont * 2.7);   // Rand hängt an der Schriftgröße
   const X0 = mFix, X1 = W, Y0 = 0, Y1 = H - mFix;
   const px = x => X0 + (x - view.xmin) / spanX * (X1 - X0);
@@ -413,8 +441,6 @@ function draw(g, W, H, scale, transparent){
   const stepY = stepCfgVal(scaleCfg.y, spanY, (Y1 - Y0) / (70 * scale));
   const txs = ticks(view.xmin, view.xmax, stepX);
   const tys = ticks(view.ymin, view.ymax, stepY);
-  const everyX = Math.max(1, Math.ceil(16 * scale * spanX / ((X1 - X0) * stepX)));  // Beschriftung ggf. ausdünnen
-  const everyY = Math.max(1, Math.ceil(16 * scale * spanY / ((Y1 - Y0) * stepY)));
 
   /* Gitter */
   g.strokeStyle = '#d9d9d9';
@@ -449,45 +475,62 @@ function draw(g, W, H, scale, transparent){
   g.fillStyle = '#000';
   g.font = tickFont.toFixed(1) + 'px ' + UI_FONT;
   const fmtX = (scaleCfg.x in PI_SCALES) ? (t => fmtPi(t, scaleCfg.x)) : (t => fmt(t, stepX));
+  /* Beschriftung ausdünnen, damit sich die Zahlen nicht überlappen (gemessen an der echten Textbreite) */
+  let wLab = 0;
+  for(const t of txs) wLab = Math.max(wLab, g.measureText(fmtX(t)).width);
+  const everyX = Math.max(1, Math.ceil((wLab + .6 * tickFont) / (stepX / spanX * (X1 - X0))));
+  const everyY = Math.max(1, Math.ceil(1.3 * tickFont / (stepY / spanY * (Y1 - Y0))));
+  const varFont = 'italic ' + (tickFont * 17 / 15).toFixed(1) + 'px Georgia,"Times New Roman",serif';
+  const xName = labelCfg.xVar, yName = labelCfg.yVar;
   if(originMode){
     g.textAlign = 'center'; g.textBaseline = 'top';
-    const ly = Math.max(3 * scale, Math.min(H - 5 * scale, oy + 5 * scale));
+    const ly = Math.max(3 * u, Math.min(H - tickFont - 3 * u, oy + 5 * u));
+    const boxes = [];             // Platz der Zahlen, damit das "O" nichts überdeckt
     txs.forEach((t, i) => {
       if(t === 0 || i % everyX) return;
-      g.fillText(fmtX(t), px(t), ly);
+      const s = fmtX(t), w = g.measureText(s).width;
+      g.fillText(s, px(t), ly);
+      boxes.push([px(t) - w / 2, ly, px(t) + w / 2, ly + tickFont]);
     });
     tys.forEach((t, i) => {
       if(t === 0 || i % everyY) return;
       let lx, al;
-      if(ox >= 0 && ox <= W){ lx = ox - 7 * scale; al = 'right'; }
-      else if(ox < 0){ lx = 5 * scale; al = 'left'; }
-      else { lx = W - 5 * scale; al = 'right'; }
+      if(ox >= 0 && ox <= W){ lx = ox - 7 * u; al = 'right'; }
+      else if(ox < 0){ lx = 5 * u; al = 'left'; }
+      else { lx = W - 5 * u; al = 'right'; }
       g.textAlign = al; g.textBaseline = 'middle';
-      g.fillText(fmt(t, stepY), lx, py(t));
+      const s = fmt(t, stepY), w = g.measureText(s).width;
+      const bb = al === 'right' ? [lx - w, py(t) - tickFont / 2, lx, py(t) + tickFont / 2]
+                                : [lx, py(t) - tickFont / 2, lx + w, py(t) + tickFont / 2];
+      if(boxes.some(b => b[0] < bb[2] && b[2] > bb[0] && b[1] < bb[3] && b[3] > bb[1])) return;   // überdeckt eine x-Zahl
+      g.fillText(s, lx, py(t));
+      boxes.push(bb);
     });
     if(axVis && ayVis){
-      g.textAlign = 'right'; g.textBaseline = 'top';
-      g.fillText('O', ox - 5 * scale, oy + 5 * scale);
+      const wO = g.measureText('O').width;
+      const bO = [ox - 5 * u - wO, oy + 5 * u, ox - 5 * u, oy + 5 * u + tickFont];
+      const hit = boxes.some(b => b[0] < bO[2] && b[2] > bO[0] && b[1] < bO[3] && b[3] > bO[1]);
+      if(!hit){ g.textAlign = 'right'; g.textBaseline = 'top'; g.fillText('O', ox - 5 * u, oy + 5 * u); }
     }
-    g.font = 'italic ' + (17 * scale).toFixed(1) + 'px Georgia,"Times New Roman",serif';
-    if(axVis){ g.textAlign = 'right'; g.textBaseline = 'bottom'; g.fillText('x', X1 - 5 * scale, oy - 5 * scale); }
-    if(ayVis){ g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText('y', ox + 5 * scale, Y0 + 3 * scale); }
+    g.font = varFont;
+    if(axVis){ g.textAlign = 'right'; g.textBaseline = 'bottom'; g.fillText(xName, X1 - 5 * u, oy - 5 * u); }
+    if(ayVis){ g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(yName, ox + 7 * u, Y0 + 3 * u); }
   } else {
     g.textAlign = 'center'; g.textBaseline = 'top';
     txs.forEach((t, i) => {
       if(t === 0 || i % everyX) return;
-      g.fillText(fmtX(t), px(t), Y1 + 7 * scale);
+      g.fillText(fmtX(t), px(t), Y1 + 7 * u);
     });
     g.textAlign = 'right'; g.textBaseline = 'middle';
     tys.forEach((t, i) => {
       if(i % everyY) return;   // 0 wird mit beschriftet
-      g.fillText(fmt(t, stepY), X0 - 7 * scale, py(t));
+      g.fillText(fmt(t, stepY), X0 - 7 * u, py(t));
     });
-    g.font = 'italic ' + (17 * scale).toFixed(1) + 'px Georgia,"Times New Roman",serif';
+    g.font = varFont;
     g.textAlign = 'right'; g.textBaseline = 'bottom';
-    g.fillText('x', X1 - 5 * scale, Y1 - 5 * scale);
+    g.fillText(xName, X1 - 5 * u, Y1 - 5 * u);
     g.textAlign = 'left'; g.textBaseline = 'top';
-    g.fillText('y', X0 + 7 * scale, Y0 + 14 * scale);
+    g.fillText(yName, X0 + 7 * u, Y0 + 14 * u);
   }
 
   /* Kurven */
@@ -554,8 +597,8 @@ function draw(g, W, H, scale, transparent){
       items.push({color: f.color, label: fname(i).replace(' =', '') + ' = ' + prettyExpr(f.input.value)});
   });
   if(legendOn && items.length){
-    g.font = (15 * scale).toFixed(1) + 'px ' + UI_FONT;
-    const lh = 22 * scale, pad = 8 * scale;
+    g.font = tickFont.toFixed(1) + 'px ' + UI_FONT;
+    const lh = 22 * u, pad = 8 * u;
     let wmax = 0;
     for(const it of items) wmax = Math.max(wmax, g.measureText(it.label).width);
     const bw = wmax + lh + pad * 2, bh = items.length * lh + pad * 2;
@@ -939,7 +982,7 @@ function save(){
         expr: f.input.value, color: f.color,
         dx: f.dx, dy: f.dy, min: f.min, max: f.max, open: f.open, join: f.join
       })),
-      view, autoFit, legendOn, axisMode, scaleCfg, exportCfg, autoJoin
+      view, autoFit, legendOn, axisMode, scaleCfg, exportCfg, autoJoin, labelCfg
     }));
   }catch(e){}
 }
@@ -947,6 +990,11 @@ function load(){
   let d = null;
   try{ d = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); }catch(e){}
   if(d && Array.isArray(d.functions) && d.functions.length){
+    const lc = d.labelCfg || {};                     // vor addRow, damit die Terme mit der richtigen Variable übersetzt werden
+    labelCfg = {
+      xVar: typeof lc.xVar === 'string' && validXVar(lc.xVar) ? lc.xVar : 'x',
+      yVar: typeof lc.yVar === 'string' && validYVar(lc.yVar) ? lc.yVar.trim() : 'y',
+      fontPt: validFontPt(lc.fontPt) ? lc.fontPt : LABEL_DEFAULT.fontPt};
     d.functions.forEach(fn => {
       const o = {open: !!fn.open, join: !!fn.join};
       if(typeof fn.dx === 'number' && isFinite(fn.dx)) o.dx = fn.dx;
@@ -992,7 +1040,7 @@ $('clearall').addEventListener('click', () => {
   scaleCfg = {x:'1', y:'1'}; scaleOpen = false;
   $('scaleopts').style.display = 'none';
   $('scalebtn').textContent = '▸ Skala (Gitterabstand)';
-  exportCfg = {...EXPORT_DEFAULT}; autoJoin = false;
+  exportCfg = {...EXPORT_DEFAULT}; autoJoin = false; labelCfg = {...LABEL_DEFAULT};
   addRow('', null, true);
   applyUI(); updateFields(); applyZoom();
   requestRender(); saveSoon();
@@ -1003,6 +1051,7 @@ $('clearall').addEventListener('click', () => {
 function applyUI(){
   $('legendchk').checked = legendOn;
   $('autojoin').checked = autoJoin;
+  applyLabelFields();
   $('axmode').value = axisMode;
   $('stepx').value = scaleCfg.x;
   $('stepy').value = scaleCfg.y;
@@ -1011,6 +1060,20 @@ function applyUI(){
   $('unit').value = exportCfg.unit;
   $('dpi').value = String(exportCfg.dpi);
   applySizeFields();
+}
+
+const validYVar = v => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 20;
+const validFontPt = v => typeof v === 'number' && isFinite(v) && v >= 6 && v <= 30;
+
+function applyLabelFields(){
+  for(const [id, val] of [['xvar', labelCfg.xVar], ['yvar', labelCfg.yVar], ['fontpt', fmtField(labelCfg.fontPt)]]){
+    if(document.activeElement !== $(id)) $(id).value = val;
+    $(id).classList.remove('invalid');
+  }
+  $('xminlbl').textContent = labelCfg.xVar + ' von';
+  $('yminlbl').textContent = labelCfg.yVar + ' von';
+  $('stepxlbl').textContent = labelCfg.xVar + '-Abstand';
+  $('stepylbl').textContent = labelCfg.yVar + '-Abstand';
 }
 
 function applySizeFields(){
@@ -1038,6 +1101,40 @@ function onSizeInput(id){
 $('addfn').addEventListener('click', () => { addRow('', null, true); saveSoon(); });
 $('legendchk').addEventListener('change', e => { legendOn = e.target.checked; requestRender(); saveSoon(); });
 $('autojoin').addEventListener('change', e => { autoJoin = e.target.checked; requestRender(); saveSoon(); });
+/* x-Variable: beim Tippen nur prüfen, beim Bestätigen (Enter/Verlassen) übernehmen und Terme umschreiben */
+$('xvar').addEventListener('input', e => {
+  const v = e.target.value.trim();
+  e.target.classList.toggle('invalid', !validXVar(v));
+  e.target.title = validXVar(v) ? 'Name der waagerechten Achse, z. B. t. Wird auch in den Funktionstermen verwendet.'
+    : 'Ungültiger Name: nur Buchstaben (danach auch Ziffern/_), nicht e, i, pi oder ein Funktionsname';
+});
+$('xvar').addEventListener('change', e => {
+  const v = e.target.value.trim(), old = labelCfg.xVar;
+  if(!validXVar(v)){ e.target.value = old; e.target.classList.remove('invalid'); return; }
+  if(v === old) return;
+  labelCfg.xVar = v;
+  for(const f of functions){ f.input.value = renameVar(f.input.value, old, v); updateFn(f); }
+  renumber(); applyLabelFields();
+  if(autoFit) refitY();
+  requestRender(); saveSoon();
+});
+$('xvar').addEventListener('keydown', e => { if(e.key === 'Enter') e.target.blur(); });
+$('yvar').addEventListener('input', e => {
+  const ok = validYVar(e.target.value);
+  e.target.classList.toggle('invalid', !ok);
+  if(!ok) return;
+  labelCfg.yVar = e.target.value.trim();
+  applyLabelFields();
+  for(const f of functions) updateFn(f);           // "v = ..." als Präfix erkennen
+  requestRender(); saveSoon();
+});
+$('fontpt').addEventListener('input', e => {
+  const v = parseNum(e.target.value), ok = validFontPt(v);
+  e.target.classList.toggle('invalid', !ok);
+  if(!ok) return;
+  labelCfg.fontPt = v;
+  requestRender(); saveSoon();
+});
 $('axmode').addEventListener('change', e => { axisMode = e.target.value; requestRender(); saveSoon(); });
 $('scalebtn').addEventListener('click', () => {
   scaleOpen = !scaleOpen;
