@@ -33,6 +33,9 @@ header .sub{font-size:12px;font-weight:400;opacity:.85}
 .fnopts input{width:100%;padding:3px 5px;border:1px solid var(--border);border-radius:4px;font:inherit;font-size:12px;min-width:0}
 .fnopts input:focus{outline:2px solid #9cc4e8;border-color:var(--accent)}
 .fnopts input.invalid{border-color:#c00}
+.fnopts .join{grid-column:1/-1;display:flex;gap:6px;align-items:center;font-size:12px;color:var(--text);margin:3px 0 4px}
+.fnopts .join input{width:auto;margin:0}
+.exportgrid input.invalid{border-color:#c00;outline:2px solid #f3b6b6}
 .fnerr{color:#b3001b;font-size:12px;margin:-2px 0 6px 96px}
 button{font:inherit;padding:6px 12px;border:1px solid var(--border);border-radius:5px;background:#fff;cursor:pointer;color:var(--text)}
 button:hover{border-color:var(--accent);color:var(--accent)}
@@ -81,6 +84,7 @@ button.danger:hover{border-color:#c00;color:#c00}
     <div class="row2" style="margin-top:8px">
       <button id="addfn" type="button">+ Funktion</button>
       <label class="chk"><input type="checkbox" id="legendchk" checked> Legende</label>
+      <label class="chk" title="Verbindet das Ende („bis“) jeder Funktion mit dem Anfang („von“) der nächsten Funktion in der Liste durch eine Linie."><input type="checkbox" id="autojoin"> Teilstücke automatisch verbinden</label>
     </div>
     <h2>Sichtbarer Bereich</h2>
     <div class="exportgrid" style="margin-bottom:10px">
@@ -108,6 +112,14 @@ button.danger:hover{border-color:#c00;color:#c00}
         <option value="2">2</option>
         <option value="5">5</option>
         <option value="10">10</option>
+        <optgroup label="Vielfache von π">
+          <option value="pi/6">π/6</option>
+          <option value="pi/4">π/4</option>
+          <option value="pi/3">π/3</option>
+          <option value="pi/2">π/2</option>
+          <option value="pi">π</option>
+          <option value="2pi">2π</option>
+        </optgroup>
       </select>
       <label for="stepy">y-Abstand</label>
       <select id="stepy">
@@ -126,16 +138,27 @@ button.danger:hover{border-color:#c00;color:#c00}
     <h2>Export</h2>
     <div class="exportgrid">
       <label for="fmt">Format</label>
-      <select id="fmt"><option value="png">PNG</option><option value="jpeg">JPEG</option></select>
-      <label for="w">Breite (Pixel)</label><input id="w" type="text" inputmode="numeric" value="1200" autocomplete="off">
-      <label for="h">Höhe (Pixel)</label><input id="h" type="text" inputmode="numeric" value="900" autocomplete="off">
+      <select id="fmt"><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="svg">SVG (Vektorgrafik)</option></select>
+      <label for="unit">Größe in</label>
+      <select id="unit"><option value="cm">Zentimetern</option><option value="px">Pixeln</option></select>
+      <label for="w" id="wlabel">Breite (cm)</label><input id="w" type="text" inputmode="decimal" autocomplete="off">
+      <label for="h" id="hlabel">Höhe (cm)</label><input id="h" type="text" inputmode="decimal" autocomplete="off">
+      <label for="dpi" class="cmonly">Auflösung</label>
+      <select id="dpi" class="cmonly">
+        <option value="150">150 dpi</option>
+        <option value="300">300 dpi (Druck)</option>
+        <option value="600">600 dpi</option>
+      </select>
       <span>Hintergrund</span>
       <label class="chk"><input type="checkbox" id="transp"> transparent</label>
     </div>
+    <div class="hint" id="pxinfo" style="margin:-6px 0 10px"></div>
     <div class="row2">
       <button id="save" type="button" class="primary">Bild speichern</button>
+      <button id="copy" type="button">Bild kopieren</button>
       <button id="clearall" type="button" class="danger">Alles löschen</button>
     </div>
+    <div class="hint">„Bild kopieren“ legt ein PNG in die Zwischenablage (Strg+V in Word/LibreOffice). Beim Einfügen aus der Zwischenablage kann Word die Größe verändern – für die exakte Größe in cm das Bild speichern und über „Einfügen → Bilder“ einfügen.</div>
   </aside>
   <main id="stage">
     <div id="plotbox">
@@ -167,7 +190,11 @@ let axisMode = 'origin';      // 'origin' = durch den Ursprung, 'fixed' = am Ran
 let scaleCfg = {x:'1', y:'1'};  // Gitterabstand: 'auto' oder fester Wert
 let scaleOpen = false;
 let zoom = 1;                   // Vorschau-Maßstab: Box = Exportgröße × zoom
-let exportCfg = {format:'png', transparent:false, width:1200, height:900};
+const EXPORT_DEFAULT = {format:'png', transparent:false, unit:'cm', wcm:8, hcm:6, dpi:300, width:1200, height:900};
+let exportCfg = {...EXPORT_DEFAULT};
+let autoJoin = false;           // alle Teilstücke automatisch verbinden
+const UI_FONT = 'Arial,Helvetica,sans-serif';   // auch in Word/SVG verfügbar
+const MAX_PX = 10000;
 let functions = [];           // {li, swatch, name, input, err, color, code, error}
 let dirty = false, rafId = 0;
 
@@ -202,7 +229,7 @@ function evalY(code, x){
   return NaN;
 }
 
-function subIdx(n){ return n <= 10 ? SUBS[n-1] : String(n); }
+function subIdx(n){ return [...String(n)].map(d => SUBS[d]).join(''); }   // 1 -> ₁, 12 -> ₁₂
 function fname(i){ return 'f' + subIdx(i+1) + '(x) ='; }
 
 function prettyExpr(s){
@@ -214,7 +241,7 @@ function prettyExpr(s){
 }
 
 function addRow(expr, color, focus, opts){
-  const o = {dx:0, dy:0, min:null, max:null, open:false, ...(opts || {})};
+  const o = {dx:0, dy:0, min:null, max:null, open:false, join:false, ...(opts || {})};
   const li = document.createElement('div');
   const row = document.createElement('div'); row.className = 'fnrow';
   const sw = document.createElement('input'); sw.type = 'color';
@@ -238,13 +265,20 @@ function addRow(expr, color, focus, opts){
   const dyIn = cell('Δy', '0', 'Verschiebung in y-Richtung: es wird y = f(x − Δx) + Δy gezeichnet');
   const minIn = cell('von', 'offen', 'Kurve erst ab diesem x-Wert zeichnen (leer = offen)');
   const maxIn = cell('bis', 'offen', 'Kurve nur bis zu diesem x-Wert zeichnen (leer = offen)');
+  const joinLbl = document.createElement('label'); joinLbl.className = 'join';
+  joinLbl.title = 'Zeichnet eine Linie vom Ende („bis“) dieser Funktion zum Anfang („von“) der nächsten Funktion in der Liste.';
+  const joinChk = document.createElement('input'); joinChk.type = 'checkbox';
+  const joinTxt = document.createElement('span');
+  joinLbl.append(joinChk, joinTxt); box.append(joinLbl);
   const err = document.createElement('div'); err.className = 'fnerr';
   row.append(sw, name, inp, opt, del);
   li.append(row, box, err);
   fnList.append(li);
-  const f = {li, swatch:sw, name, input:inp, err, optBtn:opt, box,
+  const f = {li, swatch:sw, name, input:inp, err, optBtn:opt, box, joinTxt,
              color: color || PALETTE[functions.length % PALETTE.length], code:null, error:null,
-             dx:o.dx, dy:o.dy, min:o.min, max:o.max, open:o.open};
+             dx:o.dx, dy:o.dy, min:o.min, max:o.max, open:o.open, join:!!o.join};
+  joinChk.checked = f.join;
+  joinChk.addEventListener('change', () => { f.join = joinChk.checked; requestRender(); saveSoon(); });
   functions.push(f);
   sw.value = f.color;
   const applyOpen = () => {
@@ -294,7 +328,12 @@ function updateFn(f){
 }
 
 function renumber(){
-  functions.forEach((f, i) => { f.name.textContent = fname(i); });
+  functions.forEach((f, i) => {
+    f.name.textContent = fname(i);
+    f.joinTxt.textContent = i < functions.length - 1
+      ? 'Ende mit Anfang von f' + subIdx(i + 2) + ' verbinden'
+      : 'Ende mit Anfang der nächsten Funktion verbinden';
+  });
 }
 
 /* ---------- Zahlen & Skalen ---------- */
@@ -307,12 +346,27 @@ function niceStep(raw){
 }
 
 const SCALE_VALUES = ['auto', '0.1', '0.2', '0.5', '1', '2', '5', '10'];
+const PI_SCALES = {'pi/6':6, 'pi/4':4, 'pi/3':3, 'pi/2':2, 'pi':1, '2pi':0.5};   // Wert = Nenner
+const X_SCALE_VALUES = [...SCALE_VALUES, ...Object.keys(PI_SCALES)];
 function stepCfgVal(cfg, span, autoRaw){
+  if(cfg in PI_SCALES) return Math.PI / PI_SCALES[cfg];
   if(cfg !== 'auto'){
     const v = parseFloat(cfg);
     if(v > 0) return v;
   }
   return niceStep(autoRaw);
+}
+
+function gcd(a, b){ a = Math.abs(a); b = Math.abs(b); while(b){ [a, b] = [b, a % b]; } return a; }
+
+/* Beschriftung als Vielfaches von π, z. B. "π/2", "−3π/4", "2π" */
+function fmtPi(v, cfg){
+  const den = cfg === '2pi' ? 1 : PI_SCALES[cfg];
+  const num = Math.round(v / Math.PI * den);
+  if(num === 0) return '0';
+  const g = gcd(num, den), n = num / g, d = den / g;
+  const sign = n < 0 ? '−' : '', an = Math.abs(n);
+  return sign + (an === 1 ? '' : an) + 'π' + (d === 1 ? '' : '/' + d);
 }
 
 function ticks(min, max, step){
@@ -393,13 +447,14 @@ function draw(g, W, H, scale, transparent){
 
   /* Achsenbeschriftung */
   g.fillStyle = '#000';
-  g.font = tickFont.toFixed(1) + 'px system-ui,Arial,sans-serif';
+  g.font = tickFont.toFixed(1) + 'px ' + UI_FONT;
+  const fmtX = (scaleCfg.x in PI_SCALES) ? (t => fmtPi(t, scaleCfg.x)) : (t => fmt(t, stepX));
   if(originMode){
     g.textAlign = 'center'; g.textBaseline = 'top';
     const ly = Math.max(3 * scale, Math.min(H - 5 * scale, oy + 5 * scale));
     txs.forEach((t, i) => {
       if(t === 0 || i % everyX) return;
-      g.fillText(fmt(t, stepX), px(t), ly);
+      g.fillText(fmtX(t), px(t), ly);
     });
     tys.forEach((t, i) => {
       if(t === 0 || i % everyY) return;
@@ -421,7 +476,7 @@ function draw(g, W, H, scale, transparent){
     g.textAlign = 'center'; g.textBaseline = 'top';
     txs.forEach((t, i) => {
       if(t === 0 || i % everyX) return;
-      g.fillText(fmt(t, stepX), px(t), Y1 + 7 * scale);
+      g.fillText(fmtX(t), px(t), Y1 + 7 * scale);
     });
     g.textAlign = 'right'; g.textBaseline = 'middle';
     tys.forEach((t, i) => {
@@ -473,6 +528,23 @@ function draw(g, W, H, scale, transparent){
     }
     if(started) g.stroke();
   }
+
+  /* Verbindungslinien zwischen Teilstücken: Ende (bis) von f_i -> Anfang (von) von f_i+1 */
+  const endPt = (f, x, dir) => {
+    const ddx = f.dx || 0, ddy = f.dy || 0;
+    let y = evalY(f.code, x - ddx) + ddy;
+    if(!isFinite(y)) y = evalY(f.code, x - ddx + dir * 1e-7 * Math.max(1, Math.abs(x))) + ddy;
+    return isFinite(y) ? {X: px(x), Y: clipY(py(y))} : null;
+  };
+  for(let i = 0; i < functions.length - 1; i++){
+    const f = functions[i], nx = functions[i + 1];
+    if(!(autoJoin || f.join) || !f.code || !nx.code) continue;
+    if(f.max === null || nx.min === null || !isFinite(f.max) || !isFinite(nx.min)) continue;
+    const p1 = endPt(f, f.max, -1), p2 = endPt(nx, nx.min, 1);
+    if(!p1 || !p2) continue;
+    g.strokeStyle = f.color;
+    g.beginPath(); g.moveTo(p1.X, p1.Y); g.lineTo(p2.X, p2.Y); g.stroke();
+  }
   g.restore();
 
   /* Legende */
@@ -482,7 +554,7 @@ function draw(g, W, H, scale, transparent){
       items.push({color: f.color, label: fname(i).replace(' =', '') + ' = ' + prettyExpr(f.input.value)});
   });
   if(legendOn && items.length){
-    g.font = (15 * scale).toFixed(1) + 'px system-ui,Arial,sans-serif';
+    g.font = (15 * scale).toFixed(1) + 'px ' + UI_FONT;
     const lh = 22 * scale, pad = 8 * scale;
     let wmax = 0;
     for(const it of items) wmax = Math.max(wmax, g.measureText(it.label).width);
@@ -503,12 +575,24 @@ function draw(g, W, H, scale, transparent){
   }
 }
 
+/* Exportgröße in Pixeln; scale = Faktor für Schrift/Linien (1 = 96 dpi) */
+function exportPx(c = exportCfg){
+  if(c.unit === 'cm')
+    return {w: Math.round(c.wcm / 2.54 * c.dpi), h: Math.round(c.hcm / 2.54 * c.dpi), scale: c.dpi / 96, dpi: c.dpi};
+  return {w: c.width, h: c.height, scale: 1, dpi: 96};
+}
+const maxCm = dpi => Math.floor(MAX_PX / dpi * 2.54 * 10) / 10;
+const validCm = (v, dpi) => typeof v === 'number' && isFinite(v) && v >= 1 && v <= maxCm(dpi);
+const validPx = v => Number.isInteger(v) && v >= 16 && v <= 8000;
+
 function applyZoom(){
+  const p = exportPx();
   const sw = Math.max(50, stage.clientWidth - 20), sh = Math.max(50, stage.clientHeight - 20);
-  zoom = Math.max(.05, Math.min(1, sw / exportCfg.width, sh / exportCfg.height));
-  box.style.width = Math.round(exportCfg.width * zoom) + 'px';
-  box.style.height = Math.round(exportCfg.height * zoom) + 'px';
+  zoom = Math.max(.01, Math.min(1, sw / p.w, sh / p.h));
+  box.style.width = Math.round(p.w * zoom) + 'px';
+  box.style.height = Math.round(p.h * zoom) + 'px';
   $('zoominfo').textContent = 'Vorschau: ' + Math.round(zoom * 100) + ' %';
+  $('pxinfo').textContent = exportCfg.unit === 'cm' ? '= ' + p.w + ' × ' + p.h + ' Pixel' : '';
 }
 
 function doRender(){
@@ -518,7 +602,7 @@ function doRender(){
   const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
   if(canvas.width !== bw || canvas.height !== bh){ canvas.width = bw; canvas.height = bh; }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  draw(ctx, cw, ch, zoom, false);
+  draw(ctx, cw, ch, zoom * exportPx().scale, false);
 }
 
 function requestRender(){
@@ -621,19 +705,28 @@ for(const [id, mode] of [['h-r', 'r'], ['h-b', 'b'], ['h-br', 'br']]){
   hd.addEventListener('pointerdown', e => {
     e.preventDefault();
     try{ hd.setPointerCapture(e.pointerId); }catch(err){}
-    rz = {mode, x: e.clientX, y: e.clientY, w: exportCfg.width, h: exportCfg.height, zoom};
+    const p = exportPx();
+    rz = {mode, x: e.clientX, y: e.clientY, w: p.w, h: p.h, zoom};
   });
   hd.addEventListener('pointermove', e => {
     if(!rz) return;
     const dx = (e.clientX - rz.x) / rz.zoom, dy = (e.clientY - rz.y) / rz.zoom;
-    let w = rz.w, h = rz.h;
-    if(rz.mode !== 'b') w = Math.round(Math.min(8000, Math.max(100, rz.w + dx)));
-    if(rz.mode !== 'r') h = Math.round(Math.min(8000, Math.max(100, rz.h + dy)));
-    if(w !== exportCfg.width || h !== exportCfg.height){
-      exportCfg.width = w; exportCfg.height = h;
-      $('w').value = String(w); $('h').value = String(h);
-      box.style.width = Math.round(w * rz.zoom) + 'px';    // Zoom während des Ziehens eingefroren
-      box.style.height = Math.round(h * rz.zoom) + 'px';
+    const before = JSON.stringify(exportCfg);
+    const resize = (v0, d) => Math.max(100, v0 + d);
+    if(exportCfg.unit === 'cm'){
+      const toCm = v => Math.min(maxCm(exportCfg.dpi), Math.max(1, Math.round(v / exportCfg.dpi * 2.54 * 10) / 10));
+      if(rz.mode !== 'b') exportCfg.wcm = toCm(resize(rz.w, dx));
+      if(rz.mode !== 'r') exportCfg.hcm = toCm(resize(rz.h, dy));
+    } else {
+      if(rz.mode !== 'b') exportCfg.width = Math.round(Math.min(8000, resize(rz.w, dx)));
+      if(rz.mode !== 'r') exportCfg.height = Math.round(Math.min(8000, resize(rz.h, dy)));
+    }
+    if(JSON.stringify(exportCfg) !== before){
+      applySizeFields();
+      const p = exportPx();
+      box.style.width = Math.round(p.w * rz.zoom) + 'px';    // Zoom während des Ziehens eingefroren
+      box.style.height = Math.round(p.h * rz.zoom) + 'px';
+      $('pxinfo').textContent = exportCfg.unit === 'cm' ? '= ' + p.w + ' × ' + p.h + ' Pixel' : '';
       requestRender();
     }
   });
@@ -648,26 +741,191 @@ for(const [id, mode] of [['h-r', 'r'], ['h-b', 'b'], ['h-br', 'br']]){
 
 /* ---------- Export ---------- */
 
-$('save').addEventListener('click', () => {
-  const w = parseInt($('w').value, 10), h = parseInt($('h').value, 10);
-  if(!(w >= 16 && w <= 8000 && h >= 16 && h <= 8000)){
-    alert('Breite und Höhe müssen zwischen 16 und 8000 Pixel liegen.');
+/* Minimaler Canvas-2D-Ersatz, der SVG erzeugt – so nutzt der SVG-Export dieselbe draw()-Funktion */
+class SvgCtx{
+  constructor(){
+    this.parts = []; this.d = ''; this.stack = []; this.groups = 0; this.clipN = 0;
+    this.fillStyle = '#000'; this.strokeStyle = '#000'; this.lineWidth = 1;
+    this.lineCap = 'butt'; this.lineJoin = 'miter'; this.font = '10px sans-serif';
+    this.textAlign = 'start'; this.textBaseline = 'alphabetic';
+    this.m = document.createElement('canvas').getContext('2d');
+  }
+  static n(v){ return String(Math.round(v * 100) / 100); }
+  static esc(t){ return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  static color(c, attr){
+    const m = /^rgba\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/.exec(c);
+    if(!m) return attr + '="' + c + '"';
+    return attr + '="rgb(' + m[1] + ',' + m[2] + ',' + m[3] + ')" ' + attr + '-opacity="' + m[4] + '"';
+  }
+  save(){ this.stack.push({fillStyle:this.fillStyle, strokeStyle:this.strokeStyle, lineWidth:this.lineWidth,
+    lineCap:this.lineCap, lineJoin:this.lineJoin, font:this.font, textAlign:this.textAlign,
+    textBaseline:this.textBaseline, groups:this.groups}); this.groups = 0; }
+  restore(){
+    while(this.groups > 0){ this.parts.push('</g>'); this.groups--; }
+    const st = this.stack.pop(); if(st) Object.assign(this, st);
+  }
+  beginPath(){ this.d = ''; }
+  moveTo(x, y){ this.d += 'M' + SvgCtx.n(x) + ' ' + SvgCtx.n(y); }
+  lineTo(x, y){ this.d += 'L' + SvgCtx.n(x) + ' ' + SvgCtx.n(y); }
+  closePath(){ this.d += 'Z'; }
+  rect(x, y, w, h){ this.moveTo(x, y); this.lineTo(x + w, y); this.lineTo(x + w, y + h); this.lineTo(x, y + h); this.closePath(); }
+  roundRect(x, y, w, h, r){
+    r = Math.min(r, w / 2, h / 2);
+    const n = SvgCtx.n, arc = (ex, ey) => 'A' + n(r) + ' ' + n(r) + ' 0 0 1 ' + n(ex) + ' ' + n(ey);
+    this.moveTo(x + r, y); this.lineTo(x + w - r, y); this.d += arc(x + w, y + r);
+    this.lineTo(x + w, y + h - r); this.d += arc(x + w - r, y + h);
+    this.lineTo(x + r, y + h); this.d += arc(x, y + h - r);
+    this.lineTo(x, y + r); this.d += arc(x + r, y); this.closePath();
+  }
+  stroke(){
+    if(!this.d) return;
+    this.parts.push('<path d="' + this.d + '" fill="none" ' + SvgCtx.color(this.strokeStyle, 'stroke') +
+      ' stroke-width="' + SvgCtx.n(this.lineWidth) + '" stroke-linecap="' + this.lineCap +
+      '" stroke-linejoin="' + this.lineJoin + '"/>');
+  }
+  fill(){ if(this.d) this.parts.push('<path d="' + this.d + '" ' + SvgCtx.color(this.fillStyle, 'fill') + '/>'); }
+  fillRect(x, y, w, h){
+    const n = SvgCtx.n;
+    this.parts.push('<rect x="' + n(x) + '" y="' + n(y) + '" width="' + n(w) + '" height="' + n(h) + '" ' + SvgCtx.color(this.fillStyle, 'fill') + '/>');
+  }
+  clip(){
+    const id = 'clip' + (++this.clipN);
+    this.parts.push('<clipPath id="' + id + '"><path d="' + this.d + '"/></clipPath><g clip-path="url(#' + id + ')">');
+    this.groups++;
+  }
+  measureText(t){ this.m.font = this.font; return this.m.measureText(t); }
+  fillText(t, x, y){
+    const fm = /^(italic\s+)?([\d.]+)px\s+(.*)$/.exec(this.font) || [null, '', '10', 'sans-serif'];
+    const size = parseFloat(fm[2]);
+    // Grundlinie selbst berechnen (dominant-baseline wird von Word nicht zuverlässig unterstützt)
+    this.m.font = this.font; this.m.textBaseline = 'alphabetic';
+    const tm = this.m.measureText('Hg');
+    const asc = tm.emHeightAscent ?? tm.fontBoundingBoxAscent ?? size * .8;
+    const desc = tm.emHeightDescent ?? tm.fontBoundingBoxDescent ?? size * .2;
+    const b = this.textBaseline;
+    const yy = (b === 'top' || b === 'hanging') ? y + asc : b === 'middle' ? y + (asc - desc) / 2
+             : (b === 'bottom' || b === 'ideographic') ? y - desc : y;
+    const anchor = this.textAlign === 'center' ? 'middle'
+                 : (this.textAlign === 'right' || this.textAlign === 'end') ? 'end' : 'start';
+    this.parts.push('<text x="' + SvgCtx.n(x) + '" y="' + SvgCtx.n(yy) + '" font-family="' + SvgCtx.esc(fm[3]) +
+      '" font-size="' + SvgCtx.n(size) + '"' + (fm[1] ? ' font-style="italic"' : '') +
+      ' text-anchor="' + anchor + '" ' + SvgCtx.color(this.fillStyle, 'fill') + '>' + SvgCtx.esc(t) + '</text>');
+  }
+  toSvg(W, H, sizeAttrs){
+    while(this.groups > 0){ this.parts.push('</g>'); this.groups--; }
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" ' + sizeAttrs +
+      ' viewBox="0 0 ' + W + ' ' + H + '">\n' + this.parts.join('\n') + '\n</svg>\n';
+  }
+}
+
+/* DPI in die Bilddatei schreiben, damit Word/LibreOffice die richtige Größe in cm übernehmen */
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for(let n = 0; n < 256; n++){ let c = n; for(let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(bytes){
+  let c = 0xFFFFFFFF;
+  for(let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function setPngDpi(buf, dpi){
+  const ppm = Math.round(dpi / 0.0254);
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const type = off => String.fromCharCode(buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]);
+  if(buf.length < 33 || type(8) !== 'IHDR') return buf;
+  for(let off = 8; off + 12 <= buf.length; ){          // vorhandenen pHYs-Chunk überschreiben
+    const len = dv.getUint32(off), t = type(off);
+    if(t === 'IDAT') break;
+    if(t === 'pHYs' && len === 9){
+      dv.setUint32(off + 8, ppm); dv.setUint32(off + 12, ppm); buf[off + 16] = 1;
+      dv.setUint32(off + 17, crc32(buf.subarray(off + 4, off + 17)));
+      return buf;
+    }
+    off += 12 + len;
+  }
+  const chunk = new Uint8Array(21), cv = new DataView(chunk.buffer);
+  cv.setUint32(0, 9); chunk.set([0x70, 0x48, 0x59, 0x73], 4);   // "pHYs"
+  cv.setUint32(8, ppm); cv.setUint32(12, ppm); chunk[16] = 1;    // Einheit: Meter
+  cv.setUint32(17, crc32(chunk.subarray(4, 17)));
+  const out = new Uint8Array(buf.length + 21);
+  out.set(buf.subarray(0, 33)); out.set(chunk, 33); out.set(buf.subarray(33), 54);
+  return out;
+}
+function setJpegDpi(buf, dpi){
+  const jfif = buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF && buf[3] === 0xE0 &&
+               String.fromCharCode(buf[6], buf[7], buf[8], buf[9]) === 'JFIF' && buf[10] === 0;
+  if(jfif){
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    buf[13] = 1; dv.setUint16(14, dpi); dv.setUint16(16, dpi);   // Einheit: dpi
+  }
+  return buf;
+}
+
+function sizeInputsInvalid(){
+  if($('w').classList.contains('invalid') || $('h').classList.contains('invalid')){
+    alert(exportCfg.unit === 'cm'
+      ? 'Breite und Höhe müssen zwischen 1 und ' + fmtField(maxCm(exportCfg.dpi)) + ' cm liegen.'
+      : 'Breite und Höhe müssen zwischen 16 und 8000 Pixel liegen.');
+    return true;
+  }
+  return false;
+}
+
+/* Rendert synchron (wichtig für die Zwischenablage), liefert ein Promise auf den Blob */
+function rasterBlob(mime, transparent){
+  const p = exportPx();
+  const c = document.createElement('canvas');
+  c.width = p.w; c.height = p.h;
+  draw(c.getContext('2d'), p.w, p.h, p.scale, transparent);   // WYSIWYG: Vorschau zeigt exakt dieses Bild verkleinert
+  return new Promise(res => c.toBlob(res, mime, .92)).then(async b => {
+    if(!b) throw new Error('Export fehlgeschlagen.');
+    const buf = new Uint8Array(await b.arrayBuffer());
+    return new Blob([mime === 'image/png' ? setPngDpi(buf, p.dpi) : setJpegDpi(buf, p.dpi)], {type: mime});
+  });
+}
+
+function svgBlob(transparent){
+  const p = exportPx();
+  const g = new SvgCtx();
+  draw(g, p.w, p.h, p.scale, transparent);
+  const size = exportCfg.unit === 'cm'
+    ? 'width="' + exportCfg.wcm + 'cm" height="' + exportCfg.hcm + 'cm"'
+    : 'width="' + p.w + '" height="' + p.h + '"';
+  return new Blob([g.toSvg(p.w, p.h, size)], {type: 'image/svg+xml'});
+}
+
+function download(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+$('save').addEventListener('click', async () => {
+  if(sizeInputsInvalid()) return;
+  const f = exportCfg.format;
+  try{
+    if(f === 'svg') download(svgBlob(exportCfg.transparent), 'plot.svg');
+    else if(f === 'jpeg') download(await rasterBlob('image/jpeg', false), 'plot.jpg');
+    else download(await rasterBlob('image/png', exportCfg.transparent), 'plot.png');
+  }catch(e){ alert(e.message || String(e)); }
+});
+
+$('copy').addEventListener('click', () => {
+  if(!navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === 'undefined'){
+    alert('Dieser Browser kann keine Bilder in die Zwischenablage kopieren. Bitte „Bild speichern“ verwenden.');
     return;
   }
-  const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  const g = c.getContext('2d');
-  const transparent = exportCfg.transparent && exportCfg.format !== 'jpeg';
-  draw(g, w, h, 1, transparent);   // WYSIWYG: Vorschau zeigt exakt dieses Bild verkleinert
-  const jpeg = exportCfg.format === 'jpeg';
-  c.toBlob(b => {
-    if(!b){ alert('Export fehlgeschlagen.'); return; }
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(b);
-    a.download = 'plot.' + (jpeg ? 'jpg' : 'png');
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  }, jpeg ? 'image/jpeg' : 'image/png', .92);
+  if(sizeInputsInvalid()) return;
+  const btn = $('copy');
+  // write() muss direkt im Klick aufgerufen werden; der Blob darf als Promise nachgeliefert werden
+  navigator.clipboard.write([new ClipboardItem({'image/png': rasterBlob('image/png', exportCfg.transparent)})])
+    .then(() => {
+      btn.textContent = '✓ Kopiert';
+      setTimeout(() => { btn.textContent = 'Bild kopieren'; }, 1500);
+    }, e => alert('Kopieren fehlgeschlagen: ' + (e && e.message || e)));
 });
 
 /* ---------- Speichern / Laden ---------- */
@@ -679,9 +937,9 @@ function save(){
     localStorage.setItem(LS_KEY, JSON.stringify({
       functions: functions.map(f => ({
         expr: f.input.value, color: f.color,
-        dx: f.dx, dy: f.dy, min: f.min, max: f.max, open: f.open
+        dx: f.dx, dy: f.dy, min: f.min, max: f.max, open: f.open, join: f.join
       })),
-      view, autoFit, legendOn, axisMode, scaleCfg, exportCfg
+      view, autoFit, legendOn, axisMode, scaleCfg, exportCfg, autoJoin
     }));
   }catch(e){}
 }
@@ -690,7 +948,7 @@ function load(){
   try{ d = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); }catch(e){}
   if(d && Array.isArray(d.functions) && d.functions.length){
     d.functions.forEach(fn => {
-      const o = {open: !!fn.open};
+      const o = {open: !!fn.open, join: !!fn.join};
       if(typeof fn.dx === 'number' && isFinite(fn.dx)) o.dx = fn.dx;
       if(typeof fn.dy === 'number' && isFinite(fn.dy)) o.dy = fn.dy;
       if(typeof fn.min === 'number' && isFinite(fn.min)) o.min = fn.min;
@@ -704,12 +962,22 @@ function load(){
     legendOn = d.legendOn !== false;
     axisMode = d.axisMode === 'fixed' ? 'fixed' : 'origin';
     scaleCfg = d.scaleCfg ? {
-      x: SCALE_VALUES.includes(d.scaleCfg.x) ? d.scaleCfg.x : '1',
+      x: X_SCALE_VALUES.includes(d.scaleCfg.x) ? d.scaleCfg.x : '1',
       y: SCALE_VALUES.includes(d.scaleCfg.y) ? d.scaleCfg.y : '1'
     } : {x:'1', y:'1'};
-    if(d.exportCfg) exportCfg = {...exportCfg, ...d.exportCfg,
-      format: d.exportCfg.format === 'jpeg' ? 'jpeg' : 'png',
-      transparent: !!d.exportCfg.transparent};
+    autoJoin = !!d.autoJoin;
+    const e = d.exportCfg;
+    if(e){
+      exportCfg = {...EXPORT_DEFAULT,
+        format: ['png', 'jpeg', 'svg'].includes(e.format) ? e.format : 'png',
+        transparent: !!e.transparent,
+        unit: e.unit === 'px' ? 'px' : 'cm',
+        dpi: [150, 300, 600].includes(e.dpi) ? e.dpi : 300};
+      if(validPx(e.width)) exportCfg.width = e.width;
+      if(validPx(e.height)) exportCfg.height = e.height;
+      if(validCm(e.wcm, exportCfg.dpi)) exportCfg.wcm = e.wcm;
+      if(validCm(e.hcm, exportCfg.dpi)) exportCfg.hcm = e.hcm;
+    }
   } else {
     addRow('x^2 - 3');
   }
@@ -724,7 +992,7 @@ $('clearall').addEventListener('click', () => {
   scaleCfg = {x:'1', y:'1'}; scaleOpen = false;
   $('scaleopts').style.display = 'none';
   $('scalebtn').textContent = '▸ Skala (Gitterabstand)';
-  exportCfg = {format:'png', transparent:false, width:1200, height:900};
+  exportCfg = {...EXPORT_DEFAULT}; autoJoin = false;
   addRow('', null, true);
   applyUI(); updateFields(); applyZoom();
   requestRender(); saveSoon();
@@ -734,17 +1002,42 @@ $('clearall').addEventListener('click', () => {
 
 function applyUI(){
   $('legendchk').checked = legendOn;
+  $('autojoin').checked = autoJoin;
   $('axmode').value = axisMode;
   $('stepx').value = scaleCfg.x;
   $('stepy').value = scaleCfg.y;
   $('fmt').value = exportCfg.format;
   $('transp').checked = exportCfg.transparent;
-  $('w').value = String(exportCfg.width);
-  $('h').value = String(exportCfg.height);
+  $('unit').value = exportCfg.unit;
+  $('dpi').value = String(exportCfg.dpi);
+  applySizeFields();
+}
+
+function applySizeFields(){
+  const cm = exportCfg.unit === 'cm';
+  $('wlabel').textContent = cm ? 'Breite (cm)' : 'Breite (Pixel)';
+  $('hlabel').textContent = cm ? 'Höhe (cm)' : 'Höhe (Pixel)';
+  for(const el of document.querySelectorAll('.cmonly')) el.style.display = cm ? '' : 'none';
+  for(const [id, key] of [['w', cm ? 'wcm' : 'width'], ['h', cm ? 'hcm' : 'height']]){
+    $(id).value = cm ? fmtField(exportCfg[key]) : String(exportCfg[key]);
+    $(id).classList.remove('invalid');
+  }
+}
+
+function onSizeInput(id){
+  const el = $(id), cm = exportCfg.unit === 'cm';
+  let v, ok;
+  if(cm){ v = parseNum(el.value); ok = validCm(v, exportCfg.dpi); }
+  else { v = /^\s*\d+\s*$/.test(el.value) ? parseInt(el.value, 10) : NaN; ok = validPx(v); }
+  el.classList.toggle('invalid', !ok);
+  if(!ok) return;
+  exportCfg[id === 'w' ? (cm ? 'wcm' : 'width') : (cm ? 'hcm' : 'height')] = v;
+  applyZoom(); requestRender(); saveSoon();
 }
 
 $('addfn').addEventListener('click', () => { addRow('', null, true); saveSoon(); });
 $('legendchk').addEventListener('change', e => { legendOn = e.target.checked; requestRender(); saveSoon(); });
+$('autojoin').addEventListener('change', e => { autoJoin = e.target.checked; requestRender(); saveSoon(); });
 $('axmode').addEventListener('change', e => { axisMode = e.target.value; requestRender(); saveSoon(); });
 $('scalebtn').addEventListener('click', () => {
   scaleOpen = !scaleOpen;
@@ -757,8 +1050,26 @@ $('resetview').addEventListener('click', resetView);
 Object.values(rangeInputs).forEach(el => el.addEventListener('input', onViewInput));
 $('fmt').addEventListener('change', e => { exportCfg.format = e.target.value; saveSoon(); });
 $('transp').addEventListener('change', e => { exportCfg.transparent = e.target.checked; saveSoon(); });
-$('w').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if(v >= 16 && v <= 8000){ exportCfg.width = v; applyZoom(); requestRender(); saveSoon(); } });
-$('h').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if(v >= 16 && v <= 8000){ exportCfg.height = v; applyZoom(); requestRender(); saveSoon(); } });
+$('w').addEventListener('input', () => onSizeInput('w'));
+$('h').addEventListener('input', () => onSizeInput('h'));
+$('unit').addEventListener('change', e => {
+  const p = exportPx();                       // Bildgröße beim Umschalten beibehalten
+  exportCfg.unit = e.target.value;
+  if(exportCfg.unit === 'px'){
+    exportCfg.width = Math.min(8000, Math.max(16, p.w));
+    exportCfg.height = Math.min(8000, Math.max(16, p.h));
+  } else {
+    const toCm = v => Math.min(maxCm(exportCfg.dpi), Math.max(1, Math.round(v / exportCfg.dpi * 2.54 * 10) / 10));
+    exportCfg.wcm = toCm(p.w); exportCfg.hcm = toCm(p.h);
+  }
+  applySizeFields(); applyZoom(); requestRender(); saveSoon();
+});
+$('dpi').addEventListener('change', e => {
+  exportCfg.dpi = parseInt(e.target.value, 10);
+  const mx = maxCm(exportCfg.dpi);
+  exportCfg.wcm = Math.min(exportCfg.wcm, mx); exportCfg.hcm = Math.min(exportCfg.hcm, mx);
+  applySizeFields(); applyZoom(); requestRender(); saveSoon();
+});
 
 if(typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { applyZoom(); requestRender(); }).observe(stage);
 window.addEventListener('resize', () => { applyZoom(); requestRender(); });
